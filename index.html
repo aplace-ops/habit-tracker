@@ -73,6 +73,13 @@ button.card.moodcard{display:flex;align-items:center;gap:10px;padding:8px 12px}
 .empty{text-align:center;color:var(--muted);padding:18px 12px}
 .cat{display:flex;justify-content:space-between;align-items:baseline;font-size:.74rem;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin:10px 4px 5px}
 .cat span{font-weight:500;text-transform:none;letter-spacing:0}
+.cat b{font-weight:700}
+.top{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+.top .chip{margin-top:4px}
+.mv{display:flex;gap:4px;flex:none}
+.mv .rb{width:30px;height:30px}
+.rb:disabled{opacity:.3}
+.cat .mv .rb{width:26px;height:26px}
 .crow{display:flex;align-items:center;gap:8px;font-size:.8rem;margin-top:6px}
 .crow .cn{width:30%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .crow .cb{flex:1;height:7px;background:var(--soft);border-radius:99px;overflow:hidden}
@@ -181,7 +188,7 @@ const svg=(body,s)=>`<svg viewBox="0 0 24 24" width="${s}" height="${s}" fill="c
 const icon=(n,s)=>svg(ICONS[n]||ICONS.flower,s||24);
 
 /* ---------- state ---------- */
-function defaults(){return{v:1,habits:[],logs:{},days:{},settings:{weekStart:0,theme:'auto'}};}
+function defaults(){return{v:1,habits:[],logs:{},days:{},settings:{weekStart:0,theme:'auto',catOrder:[]}};}
 function migrate(st){
   st.habits.forEach(h=>{if(!ICONS[h.icon])h.icon=ICONS[h.emoji]?h.emoji:'flower';if(typeof h.category!=='string')h.category='';});
   return st;
@@ -207,6 +214,7 @@ const now0=new Date();
 let cal={y:now0.getFullYear(),m:now0.getMonth()};
 let chartCfg={range:30,h2:null,h3:'all',c4:'all'};
 let showArch=false;
+let reorder=false;
 let deferredPrompt=null;
 
 /* ---------- helpers ---------- */
@@ -323,7 +331,32 @@ function render(){
 }
 
 /* Habits */
-function habitCard(h){
+function orderedKeys(keys){
+  const co=S.settings.catOrder||[];
+  const ix=k=>{const i=co.indexOf(k);return i<0?1e6:i;};
+  return keys.slice().sort((a,b)=>a===''?1:b===''?-1:(ix(a)-ix(b))||a.localeCompare(b));
+}
+function moveHabit(id,dir){
+  const h=habit(id);if(!h)return;
+  const grp=S.habits.filter(x=>!x.archived&&(x.category||'')===(h.category||''));
+  const i=grp.findIndex(x=>x.id===id),j=i+dir;
+  if(j<0||j>=grp.length)return;
+  const a=S.habits.indexOf(grp[i]),b=S.habits.indexOf(grp[j]);
+  [S.habits[a],S.habits[b]]=[S.habits[b],S.habits[a]];
+  save();render();
+}
+function moveCat(name,dir){
+  const keys=orderedKeys([...new Set(S.habits.filter(h=>!h.archived&&h.category).map(h=>h.category))]);
+  const i=keys.indexOf(name),j=i+dir;
+  if(i<0||j<0||j>=keys.length)return;
+  [keys[i],keys[j]]=[keys[j],keys[i]];
+  S.settings.catOrder=keys;save();render();
+}
+const chev=up=>`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="${up?'M6 15l6-6 6 6':'M6 9l6 6 6-6'}"/></svg>`;
+function mvBtns(upAct,downAct,key,first,last){
+  return`<span class="mv"><button class="rb" data-act="${upAct}" data-id="${esc(key)}"${first?' disabled':''} aria-label="Move up">${chev(true)}</button><button class="rb" data-act="${downAct}" data-id="${esc(key)}"${last?' disabled':''} aria-label="Move down">${chev(false)}</button></span>`;
+}
+function habitCard(h,ro,first,last){
   const[s,e]=periodRange(h,todayDN());const c=countIn(h,s,e);
   const am=h.type==='atmost',over=am&&c>h.goal;
   const pct=h.goal>0?Math.min(100,c/h.goal*100):(c>0?100:0);
@@ -332,7 +365,7 @@ function habitCard(h){
   let badge='';
   if(am)badge=over?'<span class="badge bad">Over</span>':'<span class="badge good">On track</span>';
   else if(met)badge='<span class="badge good">✓ Met</span>';
-  const ctl=h.archived?'':`<div class="tallyctl"><button class="rb" data-act="dec" data-id="${h.id}" aria-label="Remove one">−</button><div class="cnt">${c}<span>/${h.goal}</span></div><button class="rb plus" data-act="inc" data-id="${h.id}" aria-label="Add one">+</button></div>`;
+  const ctl=ro?mvBtns('hup','hdown',h.id,first,last):h.archived?'':`<div class="tallyctl"><button class="rb" data-act="dec" data-id="${h.id}" aria-label="Remove one">−</button><div class="cnt">${c}<span>/${h.goal}</span></div><button class="rb plus" data-act="inc" data-id="${h.id}" aria-label="Add one">+</button></div>`;
   return`<div class="card${h.archived?' archived':''}" style="--hc:${esc(h.color)}">
     <div class="hrow">
       <div class="hicon">${icon(h.icon,20)}</div>
@@ -341,37 +374,42 @@ function habitCard(h){
         <div class="hdesc">${esc(h.desc||goalText(h))}</div>
       </div>${ctl}
     </div>
-    ${h.archived?'':`<div class="bar${over?' over':''}"><i style="width:${pct}%"></i></div>
+    ${(h.archived||ro)?'':`<div class="bar${over?' over':''}"><i style="width:${pct}%"></i></div>
     <div class="hfoot"><span>${goalText(h)} · ${resetText(h)}</span>${st>0?`<span>🔥 ${st}</span>`:''}${badge}</div>`}
   </div>`;
 }
 function viewHabits(){
   const tdy=todayStr(),td=S.days[tdy];
   const act=S.habits.filter(h=>!h.archived),arch=S.habits.filter(h=>h.archived);
+  if(act.length<2)reorder=false;
   const hr=new Date().getHours();
   const greet=hr<12?'Good morning':(hr<18?'Good afternoon':'Good evening');
-  let o=`<h1>${greet}</h1><div class="sub">${fmtDate(tdy,{weekday:'long',month:'long',day:'numeric'})}</div>`;
+  let o=`<div class="top"><div><h1>${reorder?'Reorder':greet}</h1><div class="sub">${reorder?'Use the arrows to move habits and categories':fmtDate(tdy,{weekday:'long',month:'long',day:'numeric'})}</div></div>${act.length>1?`<button class="chip${reorder?' on':''}" data-act="reorder">${reorder?'Done':'Reorder'}</button>`:''}</div>`;
   const r=td&&td.rating;
-  o+=`<button class="card moodcard" data-act="day" data-date="${tdy}">`+
+  if(!reorder)o+=`<button class="card moodcard" data-act="day" data-date="${tdy}">`+
     (r?`<span class="mdot" style="--rc:${RC[r]}"></span><span><b>Today feels ${RN[r].toLowerCase()}</b><br><small>${td.memo?esc(td.memo.slice(0,60)):'Tap to add a note or change it'}</small></span>`
       :`<span class="mdot none"></span><span><b>How is today going?</b><br><small>Tap to rate your day and jot a note</small></span>`)+`</button>`;
   if(!act.length)o+=`<div class="card empty">No habits yet.<br>Start with something small and kind to yourself.</div>`;
   const groups=new Map();
   act.forEach(h=>{const k=h.category||'';if(!groups.has(k))groups.set(k,[]);groups.get(k).push(h);});
-  const keys=[...groups.keys()].sort((x,y)=>x===''?1:y===''?-1:x.localeCompare(y));
+  const keys=orderedKeys([...groups.keys()]);
+  const named=keys.filter(k=>k!=='');
   const showHdr=!(keys.length===1&&keys[0]==='');
   keys.forEach(k=>{
     const hs=groups.get(k);
     if(showHdr){
       const good=hs.filter(h=>{const[a,b]=periodRange(h,todayDN());return ok(h,countIn(h,a,b));}).length;
-      o+=`<div class="cat">${esc(k||'Uncategorized')}<span>${good}/${hs.length} on track</span></div>`;
+      const ni=named.indexOf(k);
+      o+=`<div class="cat"><b>${esc(k||'Uncategorized')}</b>${reorder&&k!==''?mvBtns('cup','cdown',k,ni===0,ni===named.length-1):`<span>${good}/${hs.length} on track</span>`}</div>`;
     }
-    o+=hs.map(habitCard).join('');
+    o+=hs.map((h,i)=>habitCard(h,reorder,i===0,i===hs.length-1)).join('');
   });
-  o+=`<button class="btn block" data-act="newhabit">+ New habit</button>`;
-  if(arch.length){
-    o+=`<div class="btns"><button class="btn sec" data-act="togglearch">${showArch?'Hide':'Show'} archived habits (${arch.length})</button></div>`;
-    if(showArch)o+='<div style="margin-top:10px">'+arch.map(habitCard).join('')+'</div>';
+  if(!reorder){
+    o+=`<button class="btn block" data-act="newhabit">+ New habit</button>`;
+    if(arch.length){
+      o+=`<div class="btns"><button class="btn sec" data-act="togglearch">${showArch?'Hide':'Show'} archived habits (${arch.length})</button></div>`;
+      if(showArch)o+='<div style="margin-top:10px">'+arch.map(habitCard).join('')+'</div>';
+    }
   }
   return o;
 }
@@ -566,7 +604,7 @@ function dayList(){
 }
 function avg(a){return a.length?a.reduce((x,y)=>x+y,0)/a.length:null;}
 
-function cats(){return[...new Set(S.habits.filter(h=>h.category).map(h=>h.category))].sort((a,b)=>a.localeCompare(b));}
+function cats(){return orderedKeys([...new Set(S.habits.filter(h=>h.category).map(h=>h.category))]);}
 function catBuckets(hs,size){
   const days=dayList(),s=days[0],t=todayDN(),nb=Math.ceil(days.length/size);
   const okc=Array(nb).fill(0),tot=Array(nb).fill(0);
@@ -786,6 +824,11 @@ document.addEventListener('click',e=>{
     case 'dec':tallyToday(id,-1);break;
     case 'edit':openHabitForm(id);break;
     case 'newhabit':openHabitForm();break;
+    case 'reorder':reorder=!reorder;render();window.scrollTo(0,0);break;
+    case 'hup':moveHabit(id,-1);break;
+    case 'hdown':moveHabit(id,1);break;
+    case 'cup':moveCat(id,-1);break;
+    case 'cdown':moveCat(id,1);break;
     case 'togglearch':showArch=!showArch;render();break;
     case 'day':openDay(b.dataset.date);break;
     case 'calprev':cal.m--;if(cal.m<0){cal.m=11;cal.y--;}render();break;
